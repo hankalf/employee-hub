@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Everyday commands for an Employee Hub installed on this computer.   employee-hub help
+
+set -euo pipefail
+
+LIB=/usr/local/lib/employee-hub/lib.sh
+[ -r "$LIB" ] || { echo "Employee Hub isn't installed properly ($LIB is missing). Run the installer again." >&2; exit 1; }
+# shellcheck source=linux/lib.sh
+. "$LIB"
+load_install_conf
+
+usage() {
+  cat <<USAGE
+Employee Hub — commands
+
+  employee-hub status              is it running, and at which addresses
+  employee-hub restart             restart the hub (also: start, stop)
+  employee-hub logs [-f]           what the hub has been doing (-f keeps following)
+  employee-hub password            set a new owner password for the admin area
+  employee-hub backup [FILE.zip]   save everything (tiles, notes, settings, logins) to a zip
+  employee-hub restore FILE.zip    replace everything with a backup zip (also from Railway)
+  employee-hub update              get the newest version and install it (keeps your data)
+
+  employee-hub kiosk start|stop|restart|status     the full-screen kiosk on this computer
+  employee-hub kiosk enable|disable                start it at login, or not
+  employee-hub autologin on|off                    sign the kiosk user in at power-on
+
+  employee-hub uninstall [--purge]                 remove the hub (--purge also deletes its data)
+USAGE
+}
+
+need_root() { # re-run this same command with sudo when needed
+  if [ "$(id -u)" -ne 0 ]; then
+    have sudo || die "This needs administrator rights. Run it as root."
+    exec sudo "$0" "$@"
+  fi
+}
+has_server() { [ "$HUB_MODE" = "full" ] || [ "$HUB_MODE" = "server" ]; }
+need_server() { has_server || die "The hub itself doesn't run on this computer (it only shows one that runs elsewhere)."; }
+node_bin() { echo "${HUB_NODE_BIN:-$HUB_RUNTIME_DIR/bin/node}"; }
+hub_cli() { "$(node_bin)" "$HUB_APP_DIR/lib/cli.js" "$@"; }
+# The data belongs to the service account, so anything that touches it runs as that account.
+hub_cli_as_service() { runuser -u "$HUB_SERVICE_USER" -- env "DATA_DIR=$HUB_DATA_DIR" "$(node_bin)" "$HUB_APP_DIR/lib/cli.js" "$@"; }
+port() { echo "${HUB_PORT:-3000}"; }
+healthy() { "$(node_bin)" -e 'fetch("http://127.0.0.1:" + process.argv[1] + "/healthz", { signal: AbortSignal.timeout(2000) }).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))' "$(port)" 2>/dev/null; }
+
+# Wait until the hub answers, so "done" really means it is back.
+wait_up() { for _ in $(seq 1 30); do healthy && return 0; sleep 0.5; done; return 1; }
+
+kiosk_user() { echo "${HUB_KIOSK_USER:-}"; }
+# Run the kiosk launcher as the desktop user, whoever typed the command.
+as_kiosk_user() {
+  local u uid
+  u=$(kiosk_user)
+  if [ "$(id -u)" -ne 0 ]; then "$@"; return; fi
+  [ -n "$u" ] || die "No kiosk screen is set up on this computer."
+  uid=$(id -u "$u")
+  runuser -u "$u" -- env "XDG_RUNTIME_DIR=/run/user/$uid" "HOME=$(user_home "$u")" "$@"
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+  help|--help|-h) usage ;;
+
+  status)
+    if has_server; then
+      if systemctl is-active --quiet "$HUB_SERVICE" 2>/dev/null; then
+        if healthy; then ok "The hub is running (version $(hub_cli version 2>/dev/null || echo "?"))"
+        else warn "The hub's service is started but isn't answering on port $(port). See: employee-hub logs"; fi
+      else
+        warn "The hub is stopped. Start it with: sudo employee-hub start"
+      fi
+      say "   On this computer:  http://localhost:$(port)/kiosk   (admin: /admin)"
+      for ip in $(lan_ips || true); do say "   On the network:    $(url_for_ip "$ip" "$(port)")/kiosk"; done
+      say "   Data folder:       $HUB_DATA_DIR"
+    else
+      say "This computer only shows a hub that runs elsewhere."
+    fi
+    if [ -n "$(kiosk_user)" ]; then
+      if [ -f "$(autostart_file "$(kiosk_user)")" ]; then say "   Kiosk screen:      starts when \"$(kiosk_user)\" logs in"
+      else say "   Kiosk screen:      not started at login (employee-hub kiosk enable)"; fi
+    fi
+    ;;
+
+  start|stop|restart)
+    need_server; need_root "$cmd" "$@"
+    systemctl "$cmd" "$HUB_SERVICE"
+    if [ "$cmd" != "stop" ]; then
+      if wait_up; then ok "The hub is running"; else die "The hub didn't come up. See: employee-hub logs"; fi
+    else ok "The hub is stopped"; fi
+    ;;
+
+  logs)
+    need_server; need_root logs "$@"
+    if [ "${1:-}" = "-f" ]; then exec journalctl -u "$HUB_SERVICE" -f -n 50; fi
+    exec journalctl -u "$HUB_SERVICE" -n 100 --no-pager
+    ;;
+
+  password)
+    need_server; need_root password "$@"
+    if [ -t 0 ]; then
+      while :; do
+        read -r -s -p "New owner password (at least 8 characters): " pw || pw=""; echo
+        [ "${#pw}" -ge 8 ] || { warn "That's shorter than 8 characters."; continue; }
+        read -r -s -p "Again: " pw2 || pw2=""; echo
+        [ "$pw" = "$pw2" ] && break
+        warn "Those didn't match. Try again."
+      done
+    else
+      IFS= read -r pw || true
+      [ -n "$pw" ] || die "No password given."
+    fi
+    printf '%s\n' "$pw" | hub_cli set-env "$HUB_ENV_FILE" ADMIN_PASSWORD
+    systemctl restart "$HUB_SERVICE"
+    wait_up || die "The password was saved but the hub didn't come back up. See: employee-hub logs"
+    ok "Owner password changed. Sign in with username \"admin\"."
+    ;;
+
+  backup)
+    need_server; need_root backup "$@"
+    out=${1:-employee-hub-backup-$(date +%Y-%m-%d).zip}
+    hub_cli_as_service backup - > "$out"
+    [ -s "$out" ] || { rm -f "$out"; die "The backup failed."; }
+    # hand the file to whoever ran the command, not root
+    if [ -n "${SUDO_USER:-}" ]; then chown "$SUDO_USER:" "$out" 2>/dev/null || true; fi
+    chmod 600 "$out"
+    ok "Backup saved to $out"
+    ;;
+
+  restore)
+    need_server; need_root restore "$@"
+    zip=${1:-}
+    [ -n "$zip" ] && [ -r "$zip" ] || die "Which backup? Give the .zip file:  sudo employee-hub restore backup.zip"
+    systemctl stop "$HUB_SERVICE"
+    if hub_cli_as_service restore - < "$zip"; then
+      systemctl start "$HUB_SERVICE"
+      wait_up || die "The backup was restored but the hub didn't come back up. See: employee-hub logs"
+      ok "Restored. Sign-in details are now the ones from the backup; the owner password stays the one set on this computer."
+    else
+      systemctl start "$HUB_SERVICE"
+      wait_up || true
+      die "The restore failed; the hub is running again with its previous content."
+    fi
+    ;;
+
+  update)
+    need_root update "$@"
+    src=${HUB_SOURCE_DIR:-}
+    [ -n "$src" ] && [ -f "$src/linux/install.sh" ] || die "Can't find the folder the hub was installed from. Download the newest version and run:  sudo bash install.sh"
+    if [ -d "$src/.git" ] && have git; then
+      step "Getting the newest version"
+      owner=$(stat -c %U "$src")
+      if ! runuser -u "$owner" -- git -C "$src" pull --ff-only; then
+        die "Couldn't download the newest version. Check the internet connection, or download it by hand and run:  sudo bash install.sh"
+      fi
+    else
+      warn "The install folder isn't a git checkout, so it can't be refreshed automatically. Installing what is in $src."
+    fi
+    exec bash "$src/linux/install.sh" --yes
+    ;;
+
+  kiosk)
+    sub=${1:-status}
+    [ -x "$HUB_BIN_DIR/employee-hub-kiosk" ] || die "No kiosk screen is set up on this computer. Add it with:  sudo bash install.sh --mode full"
+    case "$sub" in
+      status) as_kiosk_user "$HUB_BIN_DIR/employee-hub-kiosk" --status ;;
+      stop) as_kiosk_user "$HUB_BIN_DIR/employee-hub-kiosk" --stop ;;
+      start|restart)
+        [ "$(id -u)" -ne 0 ] || die "Start the kiosk as the desktop user, without sudo:  employee-hub kiosk $sub"
+        [ "$sub" = "restart" ] && "$HUB_BIN_DIR/employee-hub-kiosk" --stop >/dev/null
+        if have setsid; then setsid "$HUB_BIN_DIR/employee-hub-kiosk" >/dev/null 2>&1 < /dev/null &
+        else nohup "$HUB_BIN_DIR/employee-hub-kiosk" >/dev/null 2>&1 < /dev/null & fi
+        ok "Kiosk starting"
+        ;;
+      enable)
+        need_root kiosk enable
+        [ -n "$(kiosk_user)" ] || die "No kiosk user is recorded. Run:  sudo bash install.sh --mode full --kiosk-user NAME"
+        install_autostart "$(kiosk_user)"; ok "The kiosk starts when \"$(kiosk_user)\" logs in"
+        ;;
+      disable)
+        need_root kiosk disable
+        remove_autostart "$(kiosk_user)"; ok "The kiosk no longer starts at login"
+        ;;
+      *) die "employee-hub kiosk start|stop|restart|status|enable|disable" ;;
+    esac
+    ;;
+
+  autologin)
+    need_root autologin "$@"
+    u=$(kiosk_user)
+    [ -n "$u" ] || die "No kiosk user is recorded. Run:  sudo bash install.sh --mode full --kiosk-user NAME"
+    case "${1:-}" in
+      on)
+        if enable_autologin "$u"; then HUB_AUTOLOGIN=yes; save_install_conf; ok "\"$u\" is signed in automatically at power-on (from the next restart)"
+        else warn "Couldn't set this up automatically on this desktop."; autologin_manual_help "$u"; fi
+        ;;
+      off) disable_autologin "$u"; HUB_AUTOLOGIN=no; save_install_conf; ok "Automatic sign-in is off" ;;
+      *) die "employee-hub autologin on|off" ;;
+    esac
+    ;;
+
+  uninstall)
+    need_root uninstall "$@"
+    purge=0; yes=0
+    for a in "$@"; do case "$a" in --purge) purge=1 ;; --yes|-y) yes=1 ;; esac; done
+    if [ "$yes" -eq 0 ] && [ -t 0 ]; then
+      if [ "$purge" -eq 1 ]; then read -r -p "Remove the hub AND delete all its tiles, settings and backups? (type yes) " a
+      else read -r -p "Remove the hub from this computer? Its data is kept. (type yes) " a; fi
+      [ "$a" = "yes" ] || { say "Nothing removed."; exit 0; }
+    fi
+    if [ -f "$HUB_UNIT_FILE" ]; then
+      systemctl disable --now "$HUB_SERVICE" >/dev/null 2>&1 || true
+      rm -f "$HUB_UNIT_FILE"
+      systemctl daemon-reload || true
+      [ "${HUB_FIREWALL:-}" = "yes" ] && close_firewall "$(port)"
+    fi
+    if [ -n "$(kiosk_user)" ]; then
+      as_kiosk_user "$HUB_BIN_DIR/employee-hub-kiosk" --stop >/dev/null 2>&1 || true
+      remove_autostart "$(kiosk_user)"
+      [ "$HUB_AUTOLOGIN" = "yes" ] && disable_autologin "$(kiosk_user)"
+    fi
+    rm -rf "$HUB_PREFIX"
+    rm -f "$HUB_APPS_DIR/employee-hub-kiosk.desktop" "$HUB_APPS_DIR/employee-hub-admin.desktop" "$HUB_ICON_FILE" "$HUB_BIN_DIR/employee-hub-kiosk"
+    if [ "$purge" -eq 1 ]; then
+      rm -rf "$HUB_DATA_DIR" "$HUB_ETC_DIR"
+      getent passwd "$HUB_SERVICE_USER" >/dev/null && userdel "$HUB_SERVICE_USER" >/dev/null 2>&1 || true
+      say "The hub and all its data are removed."
+    else
+      rm -f "$HUB_CONF_FILE" "$HUB_KIOSK_CONF"
+      say "The hub is removed. Its data is still in $HUB_DATA_DIR and its settings in $HUB_ETC_DIR."
+      say "Installing again picks them up. To delete them too: sudo rm -rf $HUB_DATA_DIR $HUB_ETC_DIR"
+    fi
+    rm -rf "$HUB_LIB_DIR"
+    rm -f "$HUB_BIN_DIR/employee-hub"
+    ;;
+
+  *) usage >&2; exit 2 ;;
+esac

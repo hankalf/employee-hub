@@ -16,6 +16,7 @@
       leadsOnly: "Leads only", pinFor: "Enter the PIN for {x}", pinWrong: "Incorrect PIN. Try again.",
       pinLocked: "Too many tries. Please wait 15 minutes.", pinExpired: "Please enter the PIN again.", cancel: "Cancel", open: "Open",
       tapToStart: "Tap anywhere to start",
+      awayTitle: "This opened in its own window", awayBody: "When you're done, tap Back to hub.",
       onPhone: "On your phone", phoneTitle: "Fill this in on your phone", phoneBody: "Scan the code with your phone's camera to open this form there and free up the kiosk.", close: "Close",
     },
     es: {
@@ -31,6 +32,7 @@
       leadsOnly: "Solo líderes", pinFor: "Ingrese el PIN de {x}", pinWrong: "PIN incorrecto. Intente de nuevo.",
       pinLocked: "Demasiados intentos. Espere 15 minutos.", pinExpired: "Ingrese el PIN de nuevo.", cancel: "Cancelar", open: "Abrir",
       tapToStart: "Toque en cualquier lugar para comenzar",
+      awayTitle: "Se abrió en su propia ventana", awayBody: "Cuando termine, toque Volver al portal.",
       onPhone: "En su teléfono", phoneTitle: "Llénelo en su teléfono", phoneBody: "Escanee el código con la cámara de su teléfono para abrir este formulario ahí y dejar libre el quiosco.", close: "Cerrar",
     },
   };
@@ -213,6 +215,64 @@
     } catch (e) { /* ignore */ }
   })();
 
+  // ?kiosk=1 marks this device as a wall screen running a kiosk browser with no address bar or back button
+  // (the Linux installer's launcher opens the hub this way). Remembered on the device; ?kiosk=0 clears it.
+  (function rememberKioskParam() {
+    var p = new URLSearchParams(location.search).get("kiosk");
+    if (p === null) return;
+    try {
+      if (p === "1") localStorage.setItem("hub-kiosk", "1");
+      else localStorage.removeItem("hub-kiosk");
+    } catch (e) { /* ignore */ }
+  })();
+  function wallScreen() {
+    try { return localStorage.getItem("hub-kiosk") === "1"; } catch (e) { return false; }
+  }
+
+  /**
+   * On a wall screen, a link that leaves the hub would strand the kiosk on someone else's page. Open it in a
+   * window of its own below a "Back to the hub" bar instead, and close it again after a while with no one
+   * returning. Must be called from a tap (browsers block windows opened any other time).
+   */
+  var away = null;
+  function openAway(url, settings, onReturn) {
+    closeAway();
+    var barH = 72;
+    // Leave room for the hub's Back bar above, and for the new window's own title and address bars,
+    // or the desktop pushes the window up over the bar to make it fit.
+    var w = Math.max(320, (screen.availWidth || window.innerWidth) - 16), h = Math.max(240, (screen.availHeight || window.innerHeight) - barH - 130);
+    var win = null;
+    try { win = window.open(url, "hub-external", "popup=yes,left=8,top=" + (barH + 8) + ",width=" + w + ",height=" + h); } catch (e) { win = null; }
+    if (!win) { location.href = url; return; } // the browser refused a second window: leave the hub rather than do nothing
+    var bar = el("div", { class: "away-bar", role: "dialog", "aria-label": t("awayTitle") }, [
+      el("button", { type: "button", class: "btn", text: "← " + t("backToHub") }),
+      el("div", null, [el("strong", { text: t("awayTitle") }), el("span", { text: t("awayBody") })]),
+    ]);
+    var shade = el("div", { class: "away-shade" });
+    document.body.appendChild(shade);
+    document.body.appendChild(bar);
+    var minutes = Number(settings && settings.idleReturnSeconds) === 0 ? 0 : 15;
+    var deadline = minutes ? Date.now() + minutes * 60000 : 0;
+    function finish() {
+      closeAway();
+      if (onReturn) onReturn();
+    }
+    bar.querySelector("button").addEventListener("click", finish);
+    away = { win: win, bar: bar, shade: shade, timer: setInterval(function () {
+      var gone = false;
+      try { gone = win.closed; } catch (e) { gone = true; }
+      if (gone || (deadline && Date.now() > deadline)) finish();
+    }, 1000) };
+  }
+  function closeAway() {
+    if (!away) return;
+    clearInterval(away.timer);
+    try { away.win.close(); } catch (e) { /* already gone */ }
+    away.bar.remove();
+    away.shade.remove();
+    away = null;
+  }
+
   /** Which layout this device uses: address override > admin's choice for this kiosk > Zebra detection > Appearance. */
   function resolveLayout(hub) {
     var forced = "";
@@ -299,5 +359,6 @@
     locale: locale, el: el, fetchJson: fetchJson, applyAppearance: applyAppearance, renderBrand: renderBrand, renderLangToggle: renderLangToggle, today: today,
     currentNotes: currentNotes, tileAvailable: tileAvailable, startHeartbeat: startHeartbeat, countTap: countTap,
     deviceId: deviceId, iconEl: iconEl, applyKioskMode: applyKioskMode, isPhone: phone,
-    detectScanner: detectScanner, resolveLayout: resolveLayout, applyLayout: applyLayout, scanner: function () { return scannerInfo; } };
+    detectScanner: detectScanner, resolveLayout: resolveLayout, applyLayout: applyLayout, scanner: function () { return scannerInfo; },
+    wallScreen: wallScreen, openAway: openAway, awayOpen: function () { return Boolean(away); } };
 })();

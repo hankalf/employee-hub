@@ -9,6 +9,7 @@ const path = require("path");
 const AdmZip = require("adm-zip");
 const { createApp } = require("../lib/app");
 const { fakeWeb } = require("./fake-web");
+const { removeDir } = require("./tidy");
 
 const ADMIN_PASSWORD = "hub-test-pass";
 let server, base, dataDir, ctx;
@@ -17,7 +18,7 @@ before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test-"));
   const origLog = console.log;
   console.log = () => {};
-  const created = await createApp({ dataDir, adminPassword: ADMIN_PASSWORD, sessionSecret: "", publicUrl: "", fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false });
+  const created = await createApp({ dataDir, adminPassword: ADMIN_PASSWORD, sessionSecret: "", publicUrl: "", fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false, lanUrl: () => "" });
   ctx = created.ctx;
   const app = created.app;
   console.log = origLog;
@@ -25,9 +26,9 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
-after(() => {
+after(async () => {
   server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  await removeDir(dataDir);
 });
 
 /** A tiny browser: keeps the admin cookie and sends the CSRF header on API writes. */
@@ -504,12 +505,12 @@ test("FRAME_ANCESTORS can change or turn off framing", async () => {
   const start = async (frameAncestors) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test-fa-"));
     const origWarn = console.warn; console.warn = () => {};
-    const { app } = await createApp({ dataDir: dir, adminPassword: "x", sessionSecret: "", publicUrl: "", frameAncestors, fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false });
+    const { app } = await createApp({ dataDir: dir, adminPassword: "x", sessionSecret: "", publicUrl: "", frameAncestors, fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false, lanUrl: () => "" });
     console.warn = origWarn;
     const srv = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
     const r = await fetch(`http://127.0.0.1:${srv.address().port}/kiosk`);
     srv.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeDir(dir);
     return r.headers;
   };
   let h = await start("https://intranet.example.org, https://*.monday.com http://insecure.example");
@@ -525,12 +526,12 @@ test("bad JSON and a server without ADMIN_PASSWORD are handled", async () => {
   const r = await c.post("/api/admin/tiles", { headers: { "Content-Type": "application/json" }, body: "{oops" });
   assert.equal(r.status, 400);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test2-"));
-  const { app } = await createApp({ dataDir: dir, adminPassword: "", sessionSecret: "", publicUrl: "https://hub.example", fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false });
+  const { app } = await createApp({ dataDir: dir, adminPassword: "", sessionSecret: "", publicUrl: "https://hub.example", fetchImpl: fakeWeb().fetchImpl, backgroundChecks: false, lanUrl: () => "" });
   const srv = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   const b = `http://127.0.0.1:${srv.address().port}`;
   assert.equal((await (await fetch(b + "/api/hub")).json()).publicUrl, "https://hub.example");
   const login = await fetch(b + "/admin/login", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "password=anything", redirect: "manual" });
   assert.equal(login.headers.get("location"), "/admin/login?error=disabled");
   srv.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  await removeDir(dir);
 });

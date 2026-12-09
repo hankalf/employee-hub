@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# Shows the Employee Hub full screen in a web browser, and brings it back if the browser closes.
+# Started automatically when the kiosk user logs in.
+#
+#   employee-hub-kiosk             start the kiosk (does nothing if it is already running)
+#   employee-hub-kiosk --stop      close it until the next login (or until you start it again)
+#                                  (from the keyboard: close the kiosk twice in a row with Alt+F4)
+#   employee-hub-kiosk --status
+#   employee-hub-kiosk --restore-power   put back the screen-blanking settings the kiosk changed
+#
+# Settings: /etc/employee-hub/kiosk.conf (everyone) and ~/.config/employee-hub/kiosk.conf (just you).
+
+set -u
+
+KIOSK_URL="http://localhost:3000/kiosk?kiosk=1"
+KIOSK_BROWSER=""
+KIOSK_KEEP_AWAKE=1
+KIOSK_HIDE_CURSOR=0
+KIOSK_EXTRA_FLAGS=""
+KIOSK_WAIT_SECONDS=60
+KIOSK_LEAVE_SECONDS=20
+
+CONF=${EMPLOYEE_HUB_KIOSK_CONF:-/etc/employee-hub/kiosk.conf}
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+# shellcheck disable=SC1091
+[ -r "$HOME/.config/employee-hub/kiosk.conf" ] && . "$HOME/.config/employee-hub/kiosk.conf"
+
+RUN_DIR=${XDG_RUNTIME_DIR:-/tmp}
+PID_FILE=$RUN_DIR/employee-hub-kiosk.pid
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/employee-hub
+LOG=$STATE_DIR/kiosk.log
+SAVED_POWER=$STATE_DIR/power-settings.saved
+mkdir -p "$STATE_DIR"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
+
+running_pid() {
+  local pid
+  [ -r "$PID_FILE" ] || return 1
+  pid=$(cat "$PID_FILE" 2>/dev/null) || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  # make sure that number still belongs to a kiosk launcher and not some unrelated program
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "employee-hub-kiosk" || return 1
+  echo "$pid"
+}
+
+# --- screen blanking and locking -----------------------------------------------------------------
+gs_set() { # schema key value   (remembers the old value once, so --restore-power can put it back)
+  have gsettings || return 0
+  gsettings writable "$1" "$2" >/dev/null 2>&1 || return 0
+  if ! grep -q "^gsettings $1 $2 " "$SAVED_POWER" 2>/dev/null; then
+    printf 'gsettings %s %s %s\n' "$1" "$2" "$(gsettings get "$1" "$2" 2>/dev/null)" >> "$SAVED_POWER"
+  fi
+  gsettings set "$1" "$2" "$3" >/dev/null 2>&1 || true
+}
+keep_awake() {
+  [ "$KIOSK_KEEP_AWAKE" = "1" ] || return 0
+  if [ -n "${DISPLAY:-}" ] && have xset; then xset s off -dpms s noblank >/dev/null 2>&1 || true; fi
+  # GNOME (Ubuntu, Fedora, Debian)
+  gs_set org.gnome.desktop.session idle-delay "uint32 0"
+  gs_set org.gnome.desktop.screensaver lock-enabled false
+  gs_set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "'nothing'"
+  gs_set org.gnome.settings-daemon.plugins.power idle-dim false
+  # Cinnamon (Linux Mint)
+  gs_set org.cinnamon.desktop.session idle-delay "uint32 0"
+  gs_set org.cinnamon.desktop.screensaver lock-enabled false
+  gs_set org.cinnamon.settings-daemon.plugins.power sleep-display-ac 0
+  gs_set org.cinnamon.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
+  # MATE
+  gs_set org.mate.screensaver idle-activation-enabled false
+  gs_set org.mate.screensaver lock-enabled false
+  gs_set org.mate.power-manager sleep-display-ac 0
+  gs_set org.mate.power-manager sleep-computer-ac 0
+}
+restore_power() {
+  local kind schema key value
+  [ -r "$SAVED_POWER" ] || { echo "Nothing to put back."; return 0; }
+  while read -r kind schema key value; do
+    [ "$kind" = "gsettings" ] && [ -n "$value" ] && gsettings set "$schema" "$key" "$value" >/dev/null 2>&1
+  done < "$SAVED_POWER"
+  rm -f "$SAVED_POWER"
+  echo "Screen-blanking and lock settings are back to what they were."
+}
+
+# --- which browser --------------------------------------------------------------------------------
+BROWSER_CMD=(); BROWSER_KIND=""; PROFILE_DIR=""
+pick_browser() {
+  local b path id base="${XDG_DATA_HOME:-$HOME/.local/share}/employee-hub"
+  if [ -n "$KIOSK_BROWSER" ]; then
+    # shellcheck disable=SC2206
+    BROWSER_CMD=($KIOSK_BROWSER)
+    case "$KIOSK_BROWSER" in *firefox*|*librewolf*) BROWSER_KIND=firefox ;; *) BROWSER_KIND=chromium ;; esac
+    b=${BROWSER_CMD[0]}
+  else
+    for b in chromium chromium-browser google-chrome google-chrome-stable brave-browser microsoft-edge microsoft-edge-stable vivaldi firefox firefox-esr; do
+      if have "$b"; then BROWSER_CMD=("$b"); break; fi
+      if [ -x "/snap/bin/$b" ]; then BROWSER_CMD=("/snap/bin/$b"); break; fi
+    done
+    if [ ${#BROWSER_CMD[@]} -eq 0 ] && have flatpak; then
+      for id in org.chromium.Chromium com.google.Chrome com.brave.Browser org.mozilla.firefox; do
+        if flatpak info "$id" >/dev/null 2>&1; then BROWSER_CMD=(flatpak run "$id"); b=$id; break; fi
+      done
+    fi
+    [ ${#BROWSER_CMD[@]} -gt 0 ] || return 1
+    case "$b" in *firefox*) BROWSER_KIND=firefox ;; *) BROWSER_KIND=chromium ;; esac
+  fi
+  # The kiosk gets a browser profile of its own, so it never touches your bookmarks or logins.
+  # Snap and Flatpak browsers can only write inside their own folders.
+  path=$(readlink -f "$(command -v "${BROWSER_CMD[0]}" 2>/dev/null || echo "${BROWSER_CMD[0]}")" 2>/dev/null || true)
+  if [ "${BROWSER_CMD[0]}" = "flatpak" ]; then
+    PROFILE_DIR="$HOME/.var/app/${BROWSER_CMD[2]}/employee-hub-kiosk"
+  elif [ "${path##*/}" = "snap" ] || case "$path" in /snap/*) true ;; *) false ;; esac; then
+    PROFILE_DIR="$HOME/snap/$(basename "${BROWSER_CMD[0]}")/common/employee-hub-kiosk"
+  else
+    PROFILE_DIR="$base/kiosk-profile-$BROWSER_KIND"
+  fi
+  return 0
+}
+
+browser_args() { # fills ARGS
+  ARGS=()
+  if [ "$BROWSER_KIND" = "firefox" ]; then
+    if [ ! -f "$PROFILE_DIR/user.js" ]; then
+      cat > "$PROFILE_DIR/user.js" <<'PREFS'
+// Employee Hub kiosk: no first-run pages, no "restore session" prompt, no update nags.
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.sessionstore.max_resumed_crashes", 0);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.translations.automaticallyPopup", false);
+user_pref("signon.rememberSignons", false);
+PREFS
+    fi
+    ARGS=(--kiosk --no-remote --profile "$PROFILE_DIR")
+  else
+    # After a power cut Chromium would otherwise ask "Restore pages?" on top of the kiosk.
+    local prefs="$PROFILE_DIR/Default/Preferences"
+    if [ -f "$prefs" ]; then
+      sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"[^"]*"/"exit_type":"Normal"/' "$prefs" 2>/dev/null || true
+    fi
+    # shellcheck disable=SC2054   # the comma belongs to --disable-features
+    ARGS=(--kiosk "--user-data-dir=$PROFILE_DIR" --no-first-run --no-default-browser-check --password-store=basic
+      --disable-session-crashed-bubble --hide-crash-restore-bubble --disable-infobars --noerrdialogs
+      --disable-features=Translate,TranslateUI --disable-pinch --overscroll-history-navigation=0
+      --check-for-update-interval=31536000)
+  fi
+  # shellcheck disable=SC2206
+  [ -n "$KIOSK_EXTRA_FLAGS" ] && ARGS+=($KIOSK_EXTRA_FLAGS)
+  ARGS+=("$KIOSK_URL")
+}
+
+# --- waiting for the hub -----------------------------------------------------------------------------
+probe() {
+  local hostport host port
+  if have curl; then curl -fsS -m 4 -o /dev/null "$KIOSK_URL" 2>/dev/null; return; fi
+  if have wget; then wget -q -T 4 -O /dev/null "$KIOSK_URL" 2>/dev/null; return; fi
+  hostport=${KIOSK_URL#*://}; hostport=${hostport%%/*}; host=${hostport%%:*}; port=${hostport##*:}
+  [ "$port" = "$hostport" ] && { case "$KIOSK_URL" in https://*) port=443 ;; *) port=80 ;; esac; }
+  (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null
+}
+wait_for_hub() {
+  for _ in $(seq 1 "$KIOSK_WAIT_SECONDS"); do
+    probe && return 0
+    [ "$stopping" -eq 1 ] && return 1
+    sleep 1
+  done
+  return 1
+}
+
+# --- commands ---------------------------------------------------------------------------------------
+case "${1:-}" in
+  --stop)
+    if pid=$(running_pid); then
+      kill -TERM "$pid" 2>/dev/null
+      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.3; done
+      echo "Kiosk stopped. It starts again at the next login, or with: employee-hub kiosk start"
+    else
+      echo "The kiosk isn't running."
+    fi
+    exit 0 ;;
+  --status)
+    if pid=$(running_pid); then echo "The kiosk is running (process $pid), showing $KIOSK_URL"
+    else echo "The kiosk isn't running. It would show $KIOSK_URL"; fi
+    exit 0 ;;
+  --restore-power) restore_power; exit 0 ;;
+  --help|-h) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "") ;;
+  *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
+esac
+
+if pid=$(running_pid); then
+  echo "The kiosk is already running (process $pid)."
+  exit 0
+fi
+
+[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 1048576 ] && : > "$LOG"
+echo $$ > "$PID_FILE"
+
+stopping=0
+browser_pid=""
+stop_browser() {
+  stopping=1
+  if [ -n "$browser_pid" ]; then
+    kill -TERM -- "-$browser_pid" 2>/dev/null || kill -TERM "$browser_pid" 2>/dev/null
+  fi
+}
+trap stop_browser TERM INT HUP
+trap 'rm -f "$PID_FILE"' EXIT
+
+if ! pick_browser; then
+  log "No web browser found. Install Chromium, Chrome or Firefox."
+  have notify-send && notify-send "Employee Hub kiosk" "No web browser found. Install Chromium, Chrome or Firefox." 2>/dev/null
+  echo "No web browser found. Install Chromium, Chrome or Firefox." >&2
+  exit 1
+fi
+mkdir -p "$PROFILE_DIR"
+log "Starting the kiosk: ${BROWSER_CMD[*]} → $KIOSK_URL"
+
+keep_awake
+if [ "$KIOSK_HIDE_CURSOR" = "1" ] && [ -n "${DISPLAY:-}" ] && have unclutter; then
+  unclutter -idle 3 >/dev/null 2>&1 &
+  cursor_pid=$!
+  trap 'rm -f "$PID_FILE"; kill "$cursor_pid" 2>/dev/null' EXIT
+fi
+
+wait_for_hub || log "The hub at $KIOSK_URL isn't answering yet; opening the browser anyway."
+
+quick_exits=0
+closed_by_hand=0
+while [ "$stopping" -eq 0 ]; do
+  browser_args
+  started=$(date +%s)
+  if have setsid; then setsid "${BROWSER_CMD[@]}" "${ARGS[@]}" >> "$LOG" 2>&1 &
+  else "${BROWSER_CMD[@]}" "${ARGS[@]}" >> "$LOG" 2>&1 &
+  fi
+  browser_pid=$!
+  wait "$browser_pid"
+  code=$?
+  # a signal interrupts `wait`; if we weren't asked to stop, keep waiting for the browser itself
+  while [ "$stopping" -eq 0 ] && kill -0 "$browser_pid" 2>/dev/null; do wait "$browser_pid"; code=$?; done
+  if [ "$stopping" -eq 1 ]; then
+    # give the browser a few seconds to close tidily, then insist
+    for _ in $(seq 1 25); do kill -0 "$browser_pid" 2>/dev/null || break; sleep 0.2; done
+    kill -KILL -- "-$browser_pid" 2>/dev/null || kill -KILL "$browser_pid" 2>/dev/null
+    break
+  fi
+  browser_pid=""
+  lasted=$(( $(date +%s) - started ))
+  # Closing the window (Alt+F4) ends the browser normally. Once: it comes straight back, so a stray
+  # key press can't take the kiosk away. Twice in a row: someone means it, so leave the kiosk.
+  if [ "$code" -eq 0 ] && [ "$closed_by_hand" -eq 1 ] && [ "$lasted" -lt "$KIOSK_LEAVE_SECONDS" ]; then
+    log "The browser was closed twice in a row; leaving the kiosk."
+    break
+  fi
+  if [ "$code" -eq 0 ]; then closed_by_hand=1; else closed_by_hand=0; fi
+  log "The browser closed after ${lasted}s (code $code); opening it again."
+  if [ "$lasted" -lt 15 ]; then quick_exits=$((quick_exits + 1)); else quick_exits=0; fi
+  if [ "$quick_exits" -ge 5 ]; then
+    log "The browser keeps closing straight away. Giving up; see the lines above."
+    have notify-send && notify-send "Employee Hub kiosk" "The browser keeps closing straight away. See $LOG" 2>/dev/null
+    exit 1
+  fi
+  sleep 3 &
+  wait $!
+done
+log "Kiosk stopped."
+exit 0

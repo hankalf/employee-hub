@@ -39,6 +39,17 @@
     if (!item.url) return showMessage(H.t("linkMissing"));
     // The server found that this page refuses to be shown inside another site: open it on its own.
     if (item.fullPage) {
+      if (H.wallScreen()) {
+        // Wall screen: opening it needs a tap, and it gets its own window that the hub can close again.
+        var box = $("frame-msg");
+        box.innerHTML = "";
+        var go = H.el("button", { type: "button", class: "btn", text: H.pick(item.title) + " ↗" });
+        go.addEventListener("click", function () { H.openAway(item.url, hub.settings, function () { location.href = "/kiosk"; }); });
+        box.appendChild(go);
+        box.hidden = false;
+        startIdleTimer(60);
+        return;
+      }
       if (!H.framed) { location.replace(item.url); return; }
       // Inside a monday.com frame: offer a new tab instead (browsers block opening one without a tap).
       var msg = $("frame-msg");

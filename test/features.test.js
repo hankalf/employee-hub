@@ -9,6 +9,7 @@ const os = require("os");
 const path = require("path");
 const { createApp } = require("../lib/app");
 const { fakeWeb } = require("./fake-web");
+const { removeDir } = require("./tidy");
 
 const OWNER_PASSWORD = "owner-test-pass";
 let server, base, dataDir, ctx;
@@ -36,7 +37,7 @@ before(async () => {
   const origLog = console.log, origWarn = console.warn;
   console.log = () => {};
   console.warn = () => {};
-  const created = await createApp({ dataDir, adminPassword: OWNER_PASSWORD, sessionSecret: "", publicUrl: "", mondayToken: "tok-123", fetchImpl, backgroundJobs: false });
+  const created = await createApp({ dataDir, adminPassword: OWNER_PASSWORD, sessionSecret: "", publicUrl: "", mondayToken: "tok-123", fetchImpl, backgroundJobs: false, lanUrl: () => "" });
   console.log = origLog;
   console.warn = origWarn;
   ctx = created.ctx;
@@ -44,9 +45,9 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
-after(() => {
+after(async () => {
   server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  await removeDir(dataDir);
 });
 
 function client() {

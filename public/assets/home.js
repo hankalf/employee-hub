@@ -128,7 +128,9 @@
     ]));
     if (href) a.addEventListener("click", function (ev) {
       H.countTap(t.id);
-      if (t.locked) { ev.preventDefault(); askPin(t); }
+      if (t.locked) { ev.preventDefault(); askPin(t); return; }
+      // Wall screen: a tile that leaves the hub opens in its own window that the hub can close again.
+      if (H.wallScreen() && (t.open === "tab" || t.fullPage)) { ev.preventDefault(); H.openAway(t.url, hub.settings); }
     });
     return a;
   }
@@ -239,7 +241,7 @@
   ["pointerdown", "touchstart", "keydown", "mousemove", "scroll"].forEach(function (ev) { window.addEventListener(ev, resetSaver, { passive: true }); });
   setInterval(function () {
     // No screensaver on handheld scanners: they're carried around, not left on a wall.
-    if (saverDeadline && Date.now() > saverDeadline && pinDialog.open === false && layout !== "scanner") $("saver").hidden = false;
+    if (saverDeadline && Date.now() > saverDeadline && pinDialog.open === false && layout !== "scanner" && !H.awayOpen()) $("saver").hidden = false;
   }, 1000);
 
   // List and scanner layouts: number keys 1–9 open the matching tool (handy on scanners with a keypad).
@@ -255,6 +257,7 @@
     H.applyAppearance(hub.appearance);
     H.applyKioskMode(hub.settings, hub.device);
     layout = H.applyLayout(H.resolveLayout(hub));
+    document.querySelector(".kiosk-foot").hidden = H.wallScreen(); // no Admin link on a shared wall screen
     renderHeader();
     renderLayout();
     renderClock();
@@ -268,7 +271,7 @@
   function loadHub() {
     return H.fetchJson("/api/hub?device=" + encodeURIComponent(H.deviceId())).then(function (data) {
       // A new version was deployed: reload to pick up the new kiosk code (not while someone is typing a PIN).
-      if (firstBuild && data.build && data.build !== firstBuild && !pinDialog.open) { location.reload(); return; }
+      if (firstBuild && data.build && data.build !== firstBuild && !pinDialog.open && !H.awayOpen()) { location.reload(); return; }
       firstBuild = firstBuild || data.build;
       var json = JSON.stringify(data);
       if (json === hubJson) return;

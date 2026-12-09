@@ -252,6 +252,13 @@ main { position: relative; max-width: 100rem; margin: 0 auto; padding: 1.5rem; }
 .layout-scanner .openbar .title { font-size: .9rem; }
 .layout-scanner .openbar .newtab, .layout-scanner .phone-btn { display: none; }
 
+/* Wall screen: bar shown above a link that was opened in its own window */
+.away-shade { position: fixed; inset: 0; z-index: 70; background: var(--bg); }
+.away-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 71; display: flex; align-items: center; gap: 1rem; height: 72px; padding: 0 1rem; background: var(--muted); border-bottom: 1px solid var(--border); }
+.away-bar strong { display: block; font-size: 1rem; font-weight: 500; }
+.away-bar span { display: block; font-size: .85rem; color: var(--muted-fg); }
+.away-bar .btn { flex: none; min-height: 3rem; }
+
 /* Kiosk lockdown (tablets / computers): no selection, callouts or double-tap zoom */
 .kiosk-lock, .kiosk-lock body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
 .kiosk-lock img { -webkit-user-drag: none; }

@@ -24,7 +24,7 @@ What's included:
 - **QR code** (`/qr`): a printable code that opens the hub on a phone. A small one is also in the top bar.
 - **Admin** (`/admin`): *Tiles*, *Notes*, *Activity* and *Settings*. The owner signs in as `admin` with the `ADMIN_PASSWORD` service variable and can add a login for each person. Reached from the small *Admin* link at the bottom of the kiosk page.
 
-Built with Node.js and Express. No database: settings and the logo live on a Railway Volume. No build step.
+Built with Node.js and Express. No database: settings and the logo live in a few small files, on a Railway Volume or on the computer's own disk. No build step. Runs on [Railway](#deploying-on-railway) or on a [Linux desktop](#running-on-a-linux-desktop).
 
 ---
 
@@ -44,6 +44,99 @@ Built with Node.js and Express. No database: settings and the logo live on a Rai
 
 4. **Get a web address.** Service → *Settings → Networking → Generate Domain*, or add your own domain.
 5. Open `https://<your-domain>/admin`, sign in, and paste your form links into the tiles. The kiosk itself is at `https://<your-domain>/kiosk`.
+
+---
+
+## Running on a Linux desktop
+
+The hub can live on a desktop computer instead of Railway, for example an Acer running Ubuntu or Linux Mint. One installer sets it up as a service that starts with the computer, and can turn the computer's own monitor into the kiosk.
+
+**What you need:** a Linux desktop that uses systemd (Ubuntu, Linux Mint, Debian, Fedora, Zorin, Pop!_OS and most others), an account that can use `sudo`, and an internet connection. The forms are still monday.com pages, so the kiosk needs the internet to open them.
+
+### Install
+
+1. Get the files onto the computer. Either download the repository as a ZIP from GitHub (*Code → Download ZIP*) and unpack it, or:
+
+   ```bash
+   git clone https://github.com/hankalf/employee-hub.git
+   ```
+
+2. Open a terminal in that folder and run:
+
+   ```bash
+   sudo bash install.sh
+   ```
+
+3. Answer the questions: what this computer should do, the port, the owner password for `/admin`, and whether the computer should sign in by itself at power-on.
+
+The installer asks which of three jobs the computer has:
+
+| Choice | What it does |
+|---|---|
+| **1. Hub and kiosk screen** (`--mode full`) | Runs the hub on this computer and shows the kiosk full screen on its monitor. Tablets, scanners and phones on the same network can open it too. |
+| **2. Hub only** (`--mode server`) | Runs the hub; other devices open it over the network. Nothing changes on this computer's screen. |
+| **3. Kiosk screen only** (`--mode screen --url https://…`) | Shows a hub that runs somewhere else, such as your Railway address. Nothing is stored on this computer. |
+
+It downloads its own copy of Node.js into `/opt/employee-hub` (nothing else on the computer is touched), creates a locked-down `employee-hub` account to run the service, and opens the port in the firewall if `ufw` or `firewalld` is on. Run it again at any time to change the mode or the port; your tiles, settings and password are kept. `sudo bash install.sh --help` lists every option, including `--yes` to install without questions.
+
+When it finishes it prints the addresses:
+
+- on the computer itself: `http://localhost:3000/kiosk` and `http://localhost:3000/admin`
+- from other devices on the network: `http://<the computer's address>:3000/kiosk`
+
+Reserve the computer's address in your router so it never changes. The QR code on the kiosk uses the network address automatically; if it picks the wrong one, fill in *Settings → Public web address* in the admin area. `--port 80` gives the shortest address (`http://192.168.1.50/kiosk`).
+
+### The kiosk screen
+
+- Starts by itself when the kiosk user logs in, in its own browser profile, using Chromium, Chrome, Brave, Edge or Firefox, whichever is installed.
+- Stops the screen blanking and locking while it is showing, and reopens the browser if it crashes or is closed.
+- **To leave it:** press **Alt+F4**, then **Alt+F4 again** when it comes back. Or run `employee-hub kiosk stop` from a terminal or over SSH. *Employee Hub Kiosk* in the applications menu starts it again, and it returns at the next login.
+- **After a power cut:** `sudo employee-hub autologin on` signs the kiosk user in at power-on, so the kiosk comes back with nobody there. It supports the GDM, LightDM and SDDM login screens. This means anyone at the keyboard is in that account without a password, so use an account that has nothing else in it.
+- The *Admin* link is hidden on the kiosk screen. Do your admin work from another computer on the network, or leave the kiosk and open *Employee Hub Admin* from the applications menu.
+- A tile that has to leave the hub (set to *open in a new tab*, or a form that refuses to be framed) opens in a window with a **Back to hub** bar above it, and closes by itself after 15 minutes.
+- Settings are in `/etc/employee-hub/kiosk.conf`: the address to show, which browser, extra browser options. After changing them: `employee-hub kiosk restart`.
+
+### Everyday commands
+
+| Command | What it does |
+|---|---|
+| `employee-hub status` | Is it running, and at which addresses |
+| `sudo employee-hub restart` | Restart the hub (also `start`, `stop`) |
+| `sudo employee-hub logs` | What the hub has been doing (`-f` keeps following) |
+| `sudo employee-hub password` | Set a new owner password |
+| `sudo employee-hub backup [file.zip]` | Save tiles, notes, settings and logins to a zip |
+| `sudo employee-hub restore file.zip` | Replace everything with a backup zip |
+| `sudo employee-hub update` | Get the newest version and install it; data is kept |
+| `employee-hub kiosk start` / `stop` / `restart` / `status` | The full-screen kiosk on this computer |
+| `sudo employee-hub kiosk enable` / `disable` | Start the kiosk at login, or not |
+| `sudo employee-hub autologin on` / `off` | Sign the kiosk user in at power-on |
+| `sudo employee-hub uninstall` | Remove the hub; `--purge` also deletes its data |
+
+### Moving your tiles over from Railway
+
+In the Railway hub's admin area open *Settings → Backup and restore* and press *Download a backup*. Then either sign in to the new hub as the owner and use *Restore from a file* in the same place, or copy the zip to the computer and run `sudo employee-hub restore backup.zip`. Tiles, groups, notes, appearance, logo, tile images, tap counts and admin logins all come across. The owner password stays the one chosen on the computer.
+
+### Where things are
+
+```
+/opt/employee-hub/            the app and its own Node.js
+/etc/employee-hub/hub.env     settings: ADMIN_PASSWORD, PORT and the optional variables from the Railway table
+/etc/employee-hub/kiosk.conf  kiosk screen settings
+/var/lib/employee-hub/        your data (the same files as "What's on the Volume" below)
+```
+
+`hub.env` takes one `NAME="value"` per line. Besides the variables in the Railway table it understands `HOST` (set `127.0.0.1` so only this computer can open the hub) and `TRUST_PROXY` (set `1` only if you put Caddy or nginx in front of the hub). After editing it: `sudo employee-hub restart`.
+
+### What is different from Railway
+
+Railway gives the hub an `https://` address on the internet. On the desktop it is a plain `http://` address that only works inside your building's network. That changes a few things:
+
+- **Phones need to be on the same Wi-Fi** for the QR code and "On your phone" to work.
+- **The hub can't be shown inside monday.com** from this computer. monday.com only frames `https://` sites.
+- **Other tablets may dim their screens.** Browsers only let a page keep the screen awake on `https://` or on the computer itself, so set those tablets' own sleep setting to *never*. The desktop's own kiosk screen is not affected.
+- **The admin password crosses your network unencrypted.** Sign in to the admin area only on a network you trust, and keep guest Wi-Fi separate.
+
+To keep the internet address and still use the desktop as the wall screen, leave the hub on Railway and install with choice 3.
 
 ---
 
@@ -194,12 +287,12 @@ Local data is stored in `./storage` (git-ignored). GitHub Actions runs `npm test
 /data/session.key     cookie signing key (if SESSION_SECRET isn't set)
 ```
 
-All small; Railway's Volume backups cover them.
+All small; Railway's Volume backups cover them. On a Linux desktop the same files are in `/var/lib/employee-hub/`.
 
 ## Project layout
 
 ```
-server.js                 Reads config from environment variables and starts the app
+server.js                 Reads config from environment variables (and the settings file on Linux) and starts the app
 lib/app.js                Express app: kiosk pages, public API, admin login and admin API, logo upload
 lib/store.js              content.json: validation for tiles, groups, notes, schedules, PINs, appearance and settings
 lib/stats.js              Tap counts and kiosk check-ins
@@ -211,9 +304,14 @@ lib/links.js              Link clean-up; reads embed code; turns form share link
 lib/formcheck.js          Asks the form's site whether it can be shown inside the hub (follows short links)
 lib/auth.js               Admin session cookie, PIN unlock tokens, CSRF check, sign-in and PIN rate limiting
 lib/qr.js                 QR code encoder (no dependencies)
+lib/envfile.js            Reads and writes the settings file used on a Linux desktop
+lib/netinfo.js            Finds this computer's address on the local network, for the QR code
+lib/cli.js                Maintenance commands: backup, restore, settings (used by the employee-hub command)
 public/                   Kiosk pages (index, open, qr) and shared CSS/JS; admin CSS/JS
 views/                    Admin sign-in and admin pages
 seed/content.json         Starter tiles, copied in on the very first start
+install.sh                Linux desktop installer (runs linux/install.sh)
+linux/                    The installer, the systemd service, the employee-hub command and the kiosk screen launcher
 test/                     Automated tests (node --test)
 ```
 
@@ -226,4 +324,5 @@ test/                     Automated tests (node --test)
 - Tile PINs are stored hashed (scrypt). A locked tile's link is only sent after the right PIN, as a 15-minute signed token. This keeps casual users out; it is not a substitute for monday.com's own permissions on sensitive forms.
 - The logo is served with a sandboxing Content-Security-Policy, and only image types are accepted. A restore only extracts the logo its content refers to.
 - Pages send a Content-Security-Policy that allows only https pages to be embedded in the hub, and lets only the hub itself and the sites in `FRAME_ANCESTORS` (monday.com and monday.app by default) show the hub in a frame.
+- On a Linux desktop the service runs as its own account with no login, can write only to its data folder, and the settings file holding the owner password is readable only by root and that account. The hub is served over plain http on the local network, so the admin password is not encrypted in transit; see [What is different from Railway](#what-is-different-from-railway).
 - Over HTTPS the admin cookie is `SameSite=None; Secure; Partitioned` so signing in works inside a monday.com frame; a frame's cookie is kept separate from the hub's own tab. Every change still needs the custom request header, so other sites can't make changes on an admin's behalf.

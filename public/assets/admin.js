@@ -914,7 +914,9 @@
     $("s-lockdown").value = s.lockdown || "tablets";
     $("s-scannerMode").value = s.scannerMode || "auto";
     $("s-formQr").checked = s.formQr !== false;
-    $("s-publicUrl-hint").textContent = "Currently the QR code points to " + content.publicUrl + (s.publicUrl ? "" : " (taken from the address this page was opened on). Set it here if the hub has a custom domain.");
+    var why = { setting: "", variable: " (from the PUBLIC_URL setting).", network: " (this computer's address on your network). If that address ever changes, set a fixed one here.",
+      request: " (taken from the address this page was opened on). Set it here if the hub has a custom domain." }[content.publicUrlSource || "request"];
+    $("s-publicUrl-hint").textContent = "Currently the QR code points to " + content.publicUrl + why;
   }
   $("settings-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
