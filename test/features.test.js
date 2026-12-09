@@ -16,6 +16,7 @@ let server, base, dataDir, ctx;
 const sent = { webhook: [], monday: [] };
 const web = fakeWeb();
 let embedStatus = "ok"; // what the fake forms.monday.com says about form "flaky1"
+let siteStatus = "ok"; // what the fake benefits.example.net says: ok, blocked (refuses to be framed) or gone
 
 async function fetchImpl(url, init = {}) {
   const u = new URL(url);
@@ -28,6 +29,10 @@ async function fetchImpl(url, init = {}) {
   }
   if (u.hostname === "forms.monday.com" && /flaky1/.test(u.pathname)) {
     return embedStatus === "ok" ? new Response("<html>", { status: 200 }) : new Response("<html>", { status: 200, headers: { "x-frame-options": "DENY" } });
+  }
+  if (u.hostname === "benefits.example.net") {
+    if (siteStatus === "gone") return new Response("<html>", { status: 404 });
+    return new Response("<html>", { status: 200, headers: siteStatus === "blocked" ? { "x-frame-options": "DENY" } : {} });
   }
   return web.fetchImpl(url, init);
 }
@@ -317,6 +322,76 @@ test("the daily link check alerts when a form stops working", async () => {
   assert.ok(ctx.store.get().meta.lastLinkCheck);
   await o.del(`/api/admin/tiles/${tile.id}`);
   await o.put("/api/admin/settings", { json: { alerts: { enabled: false } } });
+});
+
+test("QR code tiles: a website people scan and open on their own phone", async () => {
+  const o = await owner();
+  const label = (svg) => /aria-label="QR code linking to ([^"]*)"/.exec(svg)[1];
+  siteStatus = "ok";
+  assert.equal((await o.post("/api/admin/tiles", { json: { title: "Bad", url: "https://benefits.example.net/enroll", open: "poster" } })).status, 400);
+  const tile = (await json(await o.post("/api/admin/tiles", { json: { title: "Benefits", url: "https://benefits.example.net/enroll", open: "qr" } }))).body;
+  assert.equal(tile.open, "qr");
+
+  // The kiosk gets the link (a phone opens it directly); it is never shown inside the hub.
+  await o.put("/api/admin/settings", { json: { formQr: false } });
+  const seen = async () => (await (await fetch(base + "/api/hub")).json()).tiles.find((t) => t.id === tile.id);
+  let t = await seen();
+  assert.deepEqual([t.open, t.url, t.embedUrl, t.fullPage, t.phoneQr, t.locked], ["qr", "https://benefits.example.net/enroll", "", false, false, false]);
+
+  // Its code is drawn whatever the "On your phone" setting says, and the browser may keep the tile's picture.
+  let r = await fetch(base + `/qr.svg?tile=${tile.id}`);
+  assert.equal(r.status, 200);
+  assert.equal(label(await r.text()), "https://benefits.example.net/enroll");
+  assert.equal(r.headers.get("cache-control"), "no-cache");
+  assert.equal((await fetch(base + `/qr.svg?tile=${tile.id}&v=abc`)).headers.get("cache-control"), "private, max-age=86400");
+  await o.put("/api/admin/settings", { json: { formQr: true } });
+
+  // A monday.com form as a QR code: the phone gets the normal form page, not the embed address.
+  await o.put(`/api/admin/tiles/${tile.id}`, { json: { url: '<iframe src="https://forms.monday.com/forms/embed/abc123?r=use1"></iframe>' } });
+  assert.equal((await seen()).url, "https://forms.monday.com/forms/abc123?r=use1");
+  assert.equal(label(await (await fetch(base + `/qr.svg?tile=${tile.id}`)).text()), "https://forms.monday.com/forms/abc123?r=use1");
+  await o.put(`/api/admin/tiles/${tile.id}`, { json: { url: "https://benefits.example.net/enroll" } });
+
+  // The daily check: a site that refuses to be framed is fine for a QR code; a page that is gone is not.
+  assert.deepEqual(await ctx.jobs.runLinkCheck(), []);
+  siteStatus = "blocked";
+  assert.deepEqual(await ctx.jobs.runLinkCheck(), [], "framing doesn't matter for a QR code");
+  assert.equal(ctx.store.findTile(tile.id).embedCheck.status, "blocked");
+  siteStatus = "gone";
+  const problems = await ctx.jobs.runLinkCheck();
+  assert.deepEqual(problems.map((p) => [p.tile, p.status]), [["Benefits", "notfound"]]);
+  siteStatus = "ok";
+
+  // Behind a PIN: no link and no code until the PIN is entered, then only with that tile's token.
+  await o.put(`/api/admin/tiles/${tile.id}`, { json: { pin: "4321" } });
+  t = await seen();
+  assert.deepEqual([t.locked, t.url], [true, ""]);
+  assert.equal((await fetch(base + `/qr.svg?tile=${tile.id}`)).status, 404);
+  assert.equal((await fetch(base + `/qr.svg?tile=${tile.id}&k=nonsense`)).status, 404);
+  const unlock = async (id, pin) => (await (await fetch(base + `/api/tiles/${id}/unlock`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) })).json()).token;
+  const token = await unlock(tile.id, "4321");
+  r = await fetch(base + `/qr.svg?tile=${tile.id}&k=${encodeURIComponent(token)}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("cache-control"), "no-store");
+  assert.equal(label(await r.text()), "https://benefits.example.net/enroll");
+  const link = await (await fetch(base + `/api/tiles/${tile.id}/link?k=${encodeURIComponent(token)}`)).json();
+  assert.deepEqual([link.open, link.url], ["qr", "https://benefits.example.net/enroll"]);
+  // ...and a token for one tile doesn't draw another tile's code, nor a PIN-protected form's.
+  await o.put("/api/admin/tiles/pto", { json: { url: "https://forms.monday.com/forms/abc123?r=use1", pin: "9999" } });
+  const other = await unlock("pto", "9999");
+  assert.equal((await fetch(base + `/qr.svg?tile=${tile.id}&k=${encodeURIComponent(other)}`)).status, 404);
+  assert.equal((await fetch(base + `/qr.svg?tile=pto&k=${encodeURIComponent(other)}`)).status, 404);
+  await o.put("/api/admin/tiles/pto", { json: { clearPin: true, url: "" } });
+
+  // The editor's preview is for signed-in admins only.
+  assert.equal((await fetch(base + "/api/admin/qr.svg?u=" + encodeURIComponent("https://benefits.example.net/enroll"))).status, 401);
+  r = await o.get("/api/admin/qr.svg?u=" + encodeURIComponent("benefits.example.net/enroll"));
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-type"), /image\/svg\+xml/);
+  assert.equal(label(await r.text()), "https://benefits.example.net/enroll");
+  assert.equal((await o.get("/api/admin/qr.svg?u=" + encodeURIComponent("javascript:alert(1)"))).status, 400);
+
+  await o.del(`/api/admin/tiles/${tile.id}`);
 });
 
 test("automatic backups: kept on the server, downloadable, restorable by the owner only", async () => {

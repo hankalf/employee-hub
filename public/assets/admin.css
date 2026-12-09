@@ -103,6 +103,9 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 2r
 .choice-row label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.5rem; padding: 0 .9rem; border: 1px solid var(--border); border-radius: 999px; font-weight: 400; font-size: .875rem; cursor: pointer; }
 .choice-row label:has(input:checked) { border-color: var(--fg); background: var(--muted); }
 .choice-row input { margin: 0; }
+.qr-preview { display: flex; align-items: center; gap: 1rem; margin-top: .75rem; }
+.qr-preview img { flex: none; width: 8rem; height: 8rem; border: 1px solid var(--border); border-radius: .6rem; background: #fff; }
+.qr-preview .hint { margin: 0; }
 .toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 100; padding: .75rem 1.25rem; border-radius: 999px; background: var(--primary); color: var(--primary-fg); font-size: .9rem; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
 .toast.err { background: var(--danger); color: #fff; }
 

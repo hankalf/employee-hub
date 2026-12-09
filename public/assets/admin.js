@@ -201,9 +201,16 @@
           parts.unshift("Embed code recognised.");
         }
         if (info.check && info.check.resolvedUrl) parts.push("Short link goes to " + info.check.resolvedUrl.replace(/^https:\/\//, "") + ".");
+        var st = info.check && info.check.status;
+        // A QR code tile never shows the page inside the hub, so only a missing page is worth a warning.
+        if (openMode() === "qr") {
+          parts.push(st === "notfound" ? "The site says this page doesn't exist (" + (info.check.detail || "no answer") + ")." : "People scan a QR code of this link and open it on their own phone.");
+          hint.textContent = parts.filter(Boolean).join(" ");
+          hint.className = "hint " + (st === "notfound" ? "hint--warn" : "");
+          return;
+        }
         if (info.kind !== "monday" && info.check) parts.push(checkText(info.check, "hint"));
         hint.textContent = parts.filter(Boolean).join(" ");
-        var st = info.check && info.check.status;
         hint.className = "hint " + (st === "ok" ? "hint--ok" : st === "blocked" || st === "login" || st === "notfound" || info.kind === "monday" ? "hint--warn" : "");
         if (setOpen && info.kind === "monday") setOpen("tab");
         if (setOpen && (info.kind === "form" || info.kind === "form-short")) setOpen("embed");
@@ -236,15 +243,22 @@
   }
 
   // --- tiles and groups --------------------------------------------------------
-  function badTiles() {
-    return content.tiles.filter(function (t) { return t.url && t.open === "embed" && t.embedCheck && BAD.indexOf(t.embedCheck.status) >= 0; });
+  /** A link problem that matters for how the tile opens: QR code tiles only care that the page still exists. */
+  function needsAttention(t) {
+    var st = t && t.url && t.embedCheck && t.embedCheck.status;
+    if (!st) return false;
+    return t.open === "embed" ? BAD.indexOf(st) >= 0 : t.open === "qr" ? st === "notfound" : false;
   }
+  function badTiles() { return content.tiles.filter(needsAttention); }
   function tileRow(t) {
     var k = linkKind(t.url);
     var u = stats.usage[t.id] || { last30: 0, total: 0, lastAt: "" };
     var tags = [el("span", { class: "tag " + k.cls, text: k.text })];
     if (t.url && t.open === "tab") tags.push(el("span", { class: "tag", text: "opens in a new tab" }));
-    else if (t.url && t.embedCheck) {
+    else if (t.url && t.open === "qr") {
+      tags.push(el("span", { class: "tag", text: "📱 shows a QR code" }));
+      if (needsAttention(t)) tags.push(el("span", { class: "tag tag--warn", text: "⚠ page not found", title: "The site says this page doesn't exist (" + (t.embedCheck.detail || "no answer") + "). Checked " + ago(t.embedCheck.checkedAt) + "." }));
+    } else if (t.url && t.embedCheck) {
       var c = CHECK_TEXT[t.embedCheck.status] || CHECK_TEXT.unknown;
       tags.push(el("span", { class: "tag " + c.cls, text: c.tag, title: checkText(t.embedCheck, "hint") + " Checked " + ago(t.embedCheck.checkedAt) + "." }));
     } else if (t.url) tags.push(el("span", { class: "tag", text: "opens inside the hub" }));
@@ -317,7 +331,24 @@
 
   // Tile editor
   var dlgItem = $("dlg-item");
-  function setOpenMode(v) { document.querySelectorAll("input[name=i-open]").forEach(function (r) { r.checked = r.value === v; }); }
+  function openMode() { return (document.querySelector("input[name=i-open]:checked") || {}).value || "embed"; }
+  function setOpenMode(v) { document.querySelectorAll("input[name=i-open]").forEach(function (r) { r.checked = r.value === v; }); renderQrPreview(); }
+  /** In QR code mode, show the code the kiosk will show, so it can be test-scanned before saving. */
+  var qrTimer = null;
+  function renderQrPreview() {
+    clearTimeout(qrTimer);
+    var box = $("i-qr-box"), v = $("i-url").value.trim();
+    if (openMode() !== "qr" || !v) { box.hidden = true; return; }
+    qrTimer = setTimeout(function () {
+      var img = $("i-qr");
+      img.onload = function () { box.hidden = false; };
+      img.onerror = function () { box.hidden = true; };
+      img.src = "/api/admin/qr.svg?u=" + encodeURIComponent(v);
+    }, 400);
+  }
+  document.querySelectorAll("input[name=i-open]").forEach(function (r) {
+    r.addEventListener("change", function () { renderQrPreview(); liveLinkHint($("i-url"), $("i-url-hint"), null); });
+  });
   function renderDays(days) {
     var box = $("i-days");
     box.innerHTML = "";
@@ -386,6 +417,7 @@
     var v = $("i-url").value;
     if (/^\s*</.test(v) && pasteMode !== "embed") setPasteMode("embed", true); // embed code pasted into "Share link"
     liveLinkHint($("i-url"), $("i-url-hint"), setOpenMode);
+    renderQrPreview();
   });
   $("i-url").addEventListener("keydown", function (ev) { if (ev.key === "Enter" && pasteMode === "link") ev.preventDefault(); });
   $("i-icon").addEventListener("input", function () { emojiRow($("i-emoji"), $("i-icon")); });
@@ -397,7 +429,7 @@
     var err = $("item-error");
     var body = {
       title: getBi("i-title"), description: getBi("i-description"), url: $("i-url").value.trim(), icon: $("i-icon").value.trim(),
-      open: (document.querySelector("input[name=i-open]:checked") || {}).value || "embed", active: $("i-active").checked,
+      open: openMode(), active: $("i-active").checked,
       code: $("i-code").value.trim(), groupId: $("i-group").value, schedule: null,
     };
     if ($("i-sched-on").checked) {
@@ -414,8 +446,8 @@
     $("item-save").disabled = true;
     api(item ? "PUT" : "POST", "/api/admin/tiles" + (item ? "/" + item.id : ""), body).then(function (saved) {
       dlgItem.close();
-      var st = saved && saved.open === "embed" && saved.embedCheck && saved.embedCheck.status;
-      if (st === "blocked" || st === "login" || st === "notfound") toast("Saved, but: " + checkText(saved.embedCheck, "hint"), true);
+      if (saved && saved.open === "qr" && needsAttention(saved)) toast("Saved, but the site says that page doesn't exist. Check the link.", true);
+      else if (needsAttention(saved)) toast("Saved, but: " + checkText(saved.embedCheck, "hint"), true);
       else toast("Saved");
       return reload();
     }).catch(function (e) { err.textContent = e.message; err.hidden = false; })
@@ -427,7 +459,7 @@
     var b = $("check-links");
     b.disabled = true; b.textContent = "Checking…";
     api("POST", "/api/admin/tiles/check", {}).then(function (tiles) {
-      var bad = tiles.filter(function (t) { return t.open === "embed" && t.embedCheck && BAD.indexOf(t.embedCheck.status) >= 0; });
+      var bad = tiles.filter(needsAttention);
       toast(bad.length ? bad.length + (bad.length === 1 ? " tile needs" : " tiles need") + " attention — see the orange labels." : "All links checked.", bad.length > 0);
       return reload();
     }).catch(fail).finally(function () { b.disabled = false; b.textContent = "↻ Check links"; });

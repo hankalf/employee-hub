@@ -27,7 +27,7 @@
     // PIN-protected tiles don't reveal their link until the PIN token is checked.
     if (item.locked) {
       return H.fetchJson("/api/tiles/" + encodeURIComponent(id) + "/link?k=" + encodeURIComponent(token))
-        .then(function (link) { show(hub, { title: item.title, url: link.url, embedUrl: link.embedUrl, fullPage: link.fullPage }); })
+        .then(function (link) { show(hub, { id: item.id, title: item.title, description: item.description, open: link.open, locked: true, url: link.url, embedUrl: link.embedUrl, fullPage: link.fullPage }); })
         .catch(function (err) { showMessage(err.status === 403 ? H.t("pinExpired") : H.t("couldNotLoad")); });
     }
     show(hub, item);
@@ -35,8 +35,28 @@
     showMessage(H.t("couldNotLoad"));
   });
 
+  /** A QR code tile: the code, big, for people to scan. Goes home by itself; nobody taps Back after scanning. */
+  function showScan(item) {
+    var src = "/qr.svg?tile=" + encodeURIComponent(item.id);
+    if (item.locked) src += "&k=" + encodeURIComponent(token);
+    $("scan-qr").src = src;
+    $("scan-qr").alt = H.t("scanTitle");
+    $("scan-eyebrow").textContent = H.t("scanTitle");
+    $("scan-title").textContent = H.pick(item.title);
+    var about = H.pick(item.description);
+    $("scan-about").textContent = about || "";
+    $("scan-about").hidden = !about;
+    $("scan-body").textContent = H.t("scanBody");
+    $("scan").hidden = false;
+    startIdleTimer(120, { quiet: true });
+  }
+
   function show(hub, item) {
     if (!item.url) return showMessage(H.t("linkMissing"));
+    if (item.open === "qr") {
+      if (!H.isPhone) return showScan(item);
+      item = { title: item.title, url: item.url, fullPage: true }; // already on a phone: just go there
+    }
     // The server found that this page refuses to be shown inside another site: open it on its own.
     if (item.fullPage) {
       if (H.wallScreen()) {
@@ -103,10 +123,14 @@
     startIdleTimer(30);
   }
 
-  /** After `total` seconds without any tap on this page, go home. The last 30 seconds show a warning that any tap cancels. */
-  function startIdleTimer(total) {
+  /**
+   * After `total` seconds without any tap on this page, go home. The last 30 seconds show a warning that any tap cancels.
+   * `quiet` keeps the warning to the small countdown in the top bar, so nothing covers a QR code someone is scanning.
+   */
+  function startIdleTimer(total, opts) {
     total = Number(total) || 0;
     if (total <= 0) return;
+    var quiet = Boolean(opts && opts.quiet);
     var deadline = Date.now() + total * 1000;
     var overlay = $("idle"), countdown = $("countdown");
     function reset() {
@@ -121,7 +145,7 @@
       var left = Math.ceil((deadline - Date.now()) / 1000);
       if (left <= 0) { location.href = "/kiosk"; return; }
       if (left <= WARN_SECONDS) {
-        overlay.hidden = false;
+        overlay.hidden = quiet;
         $("idle-title").textContent = H.t("returning", left);
         $("idle-sub").textContent = H.t("tapToStay");
         countdown.hidden = false;

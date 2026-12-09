@@ -103,34 +103,53 @@
     current.forEach(function (n) { box.appendChild(noteCard(n)); saver.appendChild(noteCard(n)); });
   }
 
+  // A QR code tile shows its code for people to scan. Someone already on a phone just gets the link.
+  function scanTile(t) { return t.open === "qr" && !H.isPhone; }
+  function leavesHub(t) { return t.open === "tab" || t.fullPage || (t.open === "qr" && H.isPhone); }
+
   function tileHref(t) {
     if (!t.hasLink) return null;
     if (t.locked) return "#";
-    if (t.open === "tab" || t.fullPage) return t.url; // fullPage: the form can't be shown inside the hub
+    if (leavesHub(t)) return t.url; // fullPage: the form can't be shown inside the hub
     return "/open/t/" + encodeURIComponent(t.id);
+  }
+
+  /** Changes whenever the link does, so the browser can keep a tile's QR picture between refreshes. */
+  function linkStamp(url) {
+    var h = 0;
+    for (var i = 0; i < url.length; i++) h = (h * 31 + url.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+
+  /** The corner of a QR code tile: the code itself on tiles, a "Scan" label in the list layouts. */
+  function scanCorner(t) {
+    var img = H.el("img", { class: "tile-qr", alt: "", src: "/qr.svg?tile=" + encodeURIComponent(t.id) + "&v=" + linkStamp(t.url) });
+    return H.el("span", { class: "tile-scan" }, [img, H.el("span", { class: "badge", text: "📱 " + H.t("scan") })]);
   }
 
   function tileEl(t, number) {
     var href = tileHref(t);
+    var scan = Boolean(href) && scanTile(t);
     // Inside a monday.com frame, a form that can't be framed must open in a new tab: replacing our frame wouldn't help.
-    var newTab = href && !t.locked && (t.open === "tab" || (t.fullPage && H.framed));
-    var a = H.el(href ? "a" : "div", { class: "tile frost" + (href ? "" : " tile--off") + (t.locked ? " tile--locked" : ""), href: href || null,
+    var newTab = href && !t.locked && (t.open === "tab" || (t.open === "qr" && H.isPhone) || (t.fullPage && H.framed));
+    var a = H.el(href ? "a" : "div", { class: "tile frost" + (href ? "" : " tile--off") + (t.locked ? " tile--locked" : "") + (scan ? " tile--scan" : ""), href: href || null,
       target: newTab ? "_blank" : null, rel: newTab ? "noopener" : null, "aria-disabled": href ? null : "true" });
     var corner = !href ? H.el("span", { class: "badge", text: H.t("comingSoon") })
       : t.locked ? H.el("span", { class: "badge", text: "🔒 " + H.t("leadsOnly") })
-        : hub.appearance.showCodes !== false ? H.el("span", { class: "tile-code", text: t.code || "" }) : null;
+        : scan ? scanCorner(t)
+          : hub.appearance.showCodes !== false ? H.el("span", { class: "tile-code", text: t.code || "" }) : null;
     a.appendChild(H.el("div", { class: "tile-top" }, [H.iconEl(t.icon, "tile-icon"), corner]));
     // Number shown in the list / scanner layouts; pressing that number key opens the tile.
     if (number && href) { a.appendChild(H.el("span", { class: "tile-key", "aria-hidden": "true", text: String(number) })); a.setAttribute("data-key", String(number)); }
     a.appendChild(H.el("div", null, [
-      H.el("h2", null, [H.pick(t.title), H.el("span", { class: "arrow", "aria-hidden": "true", text: "↗" })]),
-      H.pick(t.description) ? H.el("p", { text: H.pick(t.description) }) : null,
+      H.el("h2", null, [H.pick(t.title), H.el("span", { class: "arrow", "aria-hidden": "true", text: scan ? "📱" : "↗" })]),
+      H.pick(t.description) ? H.el("p", { text: H.pick(t.description) }) : scan ? H.el("p", { text: H.t("scanTitle") }) : null,
     ]));
     if (href) a.addEventListener("click", function (ev) {
       H.countTap(t.id);
       if (t.locked) { ev.preventDefault(); askPin(t); return; }
       // Wall screen: a tile that leaves the hub opens in its own window that the hub can close again.
-      if (H.wallScreen() && (t.open === "tab" || t.fullPage)) { ev.preventDefault(); H.openAway(t.url, hub.settings); }
+      if (H.wallScreen() && leavesHub(t)) { ev.preventDefault(); H.openAway(t.url, hub.settings); }
     });
     return a;
   }

@@ -18,6 +18,7 @@
       tapToStart: "Tap anywhere to start",
       awayTitle: "This opened in its own window", awayBody: "When you're done, tap Back to hub.",
       onPhone: "On your phone", phoneTitle: "Fill this in on your phone", phoneBody: "Scan the code with your phone's camera to open this form there and free up the kiosk.", close: "Close",
+      scan: "Scan", scanTitle: "Scan with your phone", scanBody: "Point your phone's camera at the code. The page opens on your phone.",
     },
     es: {
       openOnPhone: "Abrir en su teléfono", switchLang: "Switch to English",
@@ -34,6 +35,7 @@
       tapToStart: "Toque en cualquier lugar para comenzar",
       awayTitle: "Se abrió en su propia ventana", awayBody: "Cuando termine, toque Volver al portal.",
       onPhone: "En su teléfono", phoneTitle: "Llénelo en su teléfono", phoneBody: "Escanee el código con la cámara de su teléfono para abrir este formulario ahí y dejar libre el quiosco.", close: "Cerrar",
+      scan: "Escanear", scanTitle: "Escanee con su teléfono", scanBody: "Apunte la cámara de su teléfono al código. La página se abre en su teléfono.",
     },
   };
 

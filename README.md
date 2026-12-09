@@ -5,6 +5,7 @@ A kiosk for warehouse employees, shown on an iPad or a computer screen, or opene
 What's included:
 
 - **Tiles** that open monday.com forms inside the page, optionally under **group headings** (Safety, Time off…).
+- **QR code tiles** for other websites: the tile shows a code that people scan to open the site on their own phone.
 - **Scheduled tiles** that only appear on certain days and times, such as the pre-shift check from 5 to 8 am.
 - **Lead-only tiles** that ask for a PIN on a keypad before opening; the link stays hidden until the PIN is right.
 - **Notes** beside the greeting, several at once, each with optional start and end dates so you can schedule them ahead.
@@ -158,6 +159,19 @@ If a form shows a blank box on the kiosk, tap **Open full screen** at the top of
 
 Any web address works too: a Google Form, a SharePoint page, a monday board or dashboard (those need a monday login, so choose *Open in a new tab*).
 
+### QR code tiles (other websites)
+
+Some sites are better on a person's own phone than on a shared kiosk: payroll, benefits, a schedule app, anything with a personal sign-in. For those, add a tile, paste the site's address and choose **Open → As a QR code**. The editor shows the code straight away so you can scan it with your own phone before saving.
+
+- On a kiosk, the tile shows the code in its corner, so people can scan it without touching the screen. Tapping the tile shows it full size, and the kiosk returns home by itself after two minutes.
+- In the list and scanner layouts the tile carries a *Scan* label instead, and tapping it shows the code.
+- On a phone, or a Zebra handheld, the tile simply opens the site, since there is nothing to scan with.
+- A monday.com form works as a QR code tile too; the phone gets the normal form page.
+- A PIN works the same way as on other tiles: the code is only drawn after the right PIN.
+- The nightly link check only warns about a QR code tile when its page is gone. Whether the site can be shown inside the hub doesn't matter for these.
+
+Form tiles and QR code tiles can sit side by side or under their own group heading, such as *On your phone*.
+
 Each tile row shows how many times it was tapped in the last 30 days; hover for the all-time total. Deleting a tile, note or group shows an **Undo** button for a few seconds.
 
 Every night the server checks each form link again. If one stops working (deleted, sign-in required, or can't be shown inside the hub), the Tiles tab shows a warning and, with alerts on, you get an alert.
@@ -212,7 +226,7 @@ Alerts are sent once when a kiosk goes quiet, optionally again when it's back, a
 
 - **Lockdown** (*Settings → Kiosk → Kiosk lockdown*): on tablets and computers, the kiosk keeps the screen awake and blocks pinch-zoom, double-tap zoom, text selection and long-press menus. Phones are left alone so people can zoom forms. You can limit it to kiosks you've named, or turn it off. iPads still need *Auto-Lock: Never* and Guided Access for a true kiosk.
 - **Updates**: after a new version is deployed, kiosks reload themselves within a minute; nobody needs to touch them.
-- **On your phone** (*Settings → Kiosk*): form pages show a button with a QR code of that form, so someone can finish it on their own phone. Never shown for PIN-protected tiles.
+- **On your phone** (*Settings → Kiosk*): form pages show a button with a QR code of that form, so someone can finish it on their own phone. Never shown for PIN-protected tiles. For a site that should always be opened on a phone, use a [QR code tile](#qr-code-tiles-other-websites) instead.
 
 ### Activity
 

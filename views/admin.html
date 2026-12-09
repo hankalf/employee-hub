@@ -253,7 +253,7 @@
         </div>
         <div>
           <div class="link-head">
-            <label for="i-url">Form link</label>
+            <label for="i-url">Link</label>
             <div class="seg" role="group" aria-label="What are you pasting?">
               <button type="button" data-paste="link" aria-pressed="true">Share link</button>
               <button type="button" data-paste="embed" aria-pressed="false">Embed code</button>
@@ -267,6 +267,11 @@
           <div class="choice-row">
             <label><input type="radio" name="i-open" value="embed" /> Inside the hub (best for forms)</label>
             <label><input type="radio" name="i-open" value="tab" /> In a new tab (for monday boards and sites that block embedding)</label>
+            <label><input type="radio" name="i-open" value="qr" /> As a QR code (people scan it and open the site on their own phone)</label>
+          </div>
+          <div id="i-qr-box" class="qr-preview" hidden>
+            <img id="i-qr" alt="QR code of this link" />
+            <p class="hint">This is the code the kiosk will show, on the tile and full size when the tile is tapped. Scan it with your phone to try it. On a phone, the tile opens the link directly.</p>
           </div>
         </div>
         <div class="grid-2">
