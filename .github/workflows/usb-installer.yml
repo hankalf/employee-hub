@@ -7,9 +7,10 @@ name: USB installer
 # Optional: set a repository variable HUB_URL (Settings → Secrets and variables → Actions → Variables) to
 # your hub's web address, and the installer offers it as the default for a kiosk-screen-only set-up.
 
+# The Linux desktop version lives on the linux-desktop branch; main is the Railway version.
 on:
   push:
-    branches: [main, linux-desktop]
+    branches: [linux-desktop]
   workflow_dispatch:
 
 permissions:

@@ -50,6 +50,8 @@ Built with Node.js and Express. No database: settings and the logo live in a few
 
 ## Running on a Linux desktop
 
+> This version is kept on the `linux-desktop` branch. The `main` branch is the Railway version and is not changed by anything here; the two are separate hubs with their own tiles and settings.
+
 The hub can live on a desktop computer instead of Railway, for example an Acer running Ubuntu or Linux Mint. One installer sets it up as a service that starts with the computer, and can turn the computer's own monitor into the kiosk.
 
 **What you need:** a Linux desktop that uses systemd (Ubuntu, Linux Mint, Debian, Fedora, Zorin, Pop!_OS and most others), an account that can use `sudo`, and an internet connection. The forms are still monday.com pages, so the kiosk needs the internet to open them.
@@ -74,10 +76,10 @@ To build the file yourself: `bash linux/build-usb.sh` writes `dist/employee-hub-
 
 If you'd rather install from the source folder:
 
-1. Get the files onto the computer. Either download the repository as a ZIP from GitHub (*Code → Download ZIP*) and unpack it, or:
+1. Get the files onto the computer. The Linux desktop version lives on the `linux-desktop` branch of this repository, separate from the `main` branch that Railway deploys. Either switch to that branch on GitHub, download it as a ZIP (*Code → Download ZIP*) and unpack it, or:
 
    ```bash
-   git clone https://github.com/hankalf/employee-hub.git
+   git clone -b linux-desktop https://github.com/hankalf/employee-hub.git
    ```
 
 2. Open a terminal in that folder and run:
