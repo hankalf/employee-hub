@@ -148,7 +148,7 @@ case "$cmd" in
   update)
     need_root update "$@"
     src=${HUB_SOURCE_DIR:-}
-    [ -n "$src" ] && [ -f "$src/linux/install.sh" ] || die "Can't find the folder the hub was installed from. Download the newest version and run:  sudo bash install.sh"
+    [ -n "$src" ] && [ -f "$src/linux/install.sh" ] || die "The hub was installed from an installer file, so there is no folder to update from. Get the newest installer file and run it the same way as the first time (sudo bash employee-hub-installer.sh). Your tiles, settings and password are kept."
     if [ -d "$src/.git" ] && have git; then
       step "Getting the newest version"
       owner=$(stat -c %U "$src")

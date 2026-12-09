@@ -1,0 +1,91 @@
+name: USB installer
+
+# Builds the one-file installer for a Linux desktop (see README, "From a USB stick"), installs it for real
+# on the build machine to prove it works, and publishes it as a download:
+#   https://github.com/<owner>/<repo>/releases/download/usb-installer/employee-hub-installer.sh
+#
+# Optional: set a repository variable HUB_URL (Settings → Secrets and variables → Actions → Variables) to
+# your hub's web address, and the installer offers it as the default for a kiosk-screen-only set-up.
+
+on:
+  push:
+    branches: [main, linux-desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: usb-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build the installer file
+        env:
+          HUB_URL: ${{ vars.HUB_URL }}
+        run: |
+          args=()
+          if [ -n "$HUB_URL" ]; then args+=(--default-url "$HUB_URL"); fi
+          bash linux/build-usb.sh "${args[@]}"
+
+      - name: Install it on this machine, with downloads blocked
+        run: |
+          # Any attempt to download goes to a proxy that isn't there, and fails.
+          dead=http://127.0.0.1:9
+          sudo env http_proxy=$dead https_proxy=$dead HTTP_PROXY=$dead HTTPS_PROXY=$dead npm_config_registry=$dead \
+            bash dist/employee-hub-installer.sh --mode full --yes --port 3210 --password 'ci-test-password-1' --no-firewall
+          systemctl is-active employee-hub
+          curl -fsS http://localhost:3210/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3210/kiosk)" = 200
+          # the service runs as its own locked-down account, on the Node.js that came inside the file
+          pid=$(systemctl show -p MainPID --value employee-hub)
+          test "$(ps -o user= -p "$pid" | tr -d ' ')" = employee-hub
+          test "$(sudo readlink -f "/proc/$pid/exe")" = /opt/employee-hub/runtime/bin/node
+          # the owner can sign in
+          curl -s -o /dev/null -w '%{redirect_url}\n' --data-urlencode username=admin --data-urlencode 'password=ci-test-password-1' http://localhost:3210/admin/login | grep -q 'signedin=1'
+          employee-hub status
+          test -f "$HOME/.config/autostart/employee-hub-kiosk.desktop"
+
+      - name: It survives a restart, backs up, updates and uninstalls
+        run: |
+          sudo employee-hub restart
+          curl -fsS http://localhost:3210/healthz
+          sudo employee-hub backup /tmp/hub-backup.zip
+          test -s /tmp/hub-backup.zip
+          # running the file again is an update: the password and data stay
+          sudo bash dist/employee-hub-installer.sh --yes
+          curl -s -o /dev/null -w '%{redirect_url}\n' --data-urlencode username=admin --data-urlencode 'password=ci-test-password-1' http://localhost:3210/admin/login | grep -q 'signedin=1'
+          sudo journalctl -u employee-hub -n 15 --no-pager
+          sudo employee-hub uninstall --purge --yes
+          if systemctl is-active --quiet employee-hub; then echo "the service is still running"; exit 1; fi
+          for gone in /opt/employee-hub /etc/employee-hub /var/lib/employee-hub /usr/local/bin/employee-hub; do
+            if [ -e "$gone" ]; then echo "$gone is still there"; exit 1; fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: employee-hub-installer
+          path: dist/employee-hub-installer.sh
+          if-no-files-found: error
+
+      - name: Publish as a download
+        # A hiccup here must never hold up anything else, so it is allowed to fail.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete usb-installer --cleanup-tag --yes 2>/dev/null || true
+          sleep 3
+          gh release create usb-installer dist/employee-hub-installer.sh \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "USB installer" \
+            --notes "The one-file installer for a Linux desktop, rebuilt automatically from the newest version. Copy **employee-hub-installer.sh** to a USB stick and on the computer run: \`sudo bash employee-hub-installer.sh\`. Running a newer copy later updates the hub and keeps its tiles, settings and password."

@@ -145,11 +145,11 @@ function lib(root, script) {
 }
 
 test("the shell scripts are valid", { skip: !LINUX }, () => {
-  for (const f of ["install.sh", "linux/install.sh", "linux/lib.sh", "linux/employee-hub", "linux/employee-hub-kiosk"]) {
+  for (const f of ["install.sh", "linux/install.sh", "linux/lib.sh", "linux/employee-hub", "linux/employee-hub-kiosk", "linux/build-usb.sh"]) {
     const r = spawnSync("bash", ["-n", path.join(ROOT, f)], { encoding: "utf8" });
     assert.equal(r.status, 0, `${f}: ${r.stderr}`);
   }
-  for (const f of ["install.sh", "linux/install.sh", "linux/employee-hub", "linux/employee-hub-kiosk"]) {
+  for (const f of ["install.sh", "linux/install.sh", "linux/employee-hub", "linux/employee-hub-kiosk", "linux/build-usb.sh"]) {
     assert.ok(fs.statSync(path.join(ROOT, f)).mode & 0o100, `${f} should be executable`);
   }
   assert.match(execFileSync("bash", [path.join(ROOT, "install.sh"), "--help"], { encoding: "utf8" }), /--mode full/);

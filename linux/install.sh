@@ -15,11 +15,20 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE_MAJOR=24          # the Node.js release line to download (supported until 2028)
 MIN_NODE_MAJOR=20
 
+# A ready-made installer file (made by linux/build-usb.sh, for a USB stick) carries Node.js and the hub's
+# components inside it, so nothing has to be downloaded. bundle.conf is written when that file is built.
+VENDOR_DIR="$SRC_DIR/linux/vendor"
+BUNDLE_VERSION=""; BUNDLE_BUILT=""; BUNDLE_DEFAULT_URL=""
+# shellcheck disable=SC1091
+if [ -r "$VENDOR_DIR/bundle.conf" ]; then . "$VENDOR_DIR/bundle.conf"; fi
+
 usage() {
+  local me=install.sh
+  [ -n "${EMPLOYEE_HUB_BUNDLE_FILE:-}" ] && me=$(basename "$EMPLOYEE_HUB_BUNDLE_FILE")
   cat <<USAGE
 Employee Hub installer
 
-  sudo bash install.sh [options]
+  sudo bash $me [options]
 
 What to set up (asked if you don't say):
   --mode full       run the hub on this computer AND show the kiosk full screen on its monitor  (default)
@@ -126,6 +135,7 @@ guess_desktop_user() {
 
 say ""
 say "${_b}Employee Hub — setup for this computer${_0}"
+[ -n "$BUNDLE_VERSION" ] && say "Installer version $BUNDLE_VERSION, made $BUNDLE_BUILT. Everything it needs is inside; nothing is downloaded."
 say ""
 
 if [ -z "$MODE" ]; then
@@ -159,7 +169,12 @@ fi
 
 if [ "$MODE" = "screen" ]; then
   URL=${URL:-$HUB_KIOSK_URL}
-  if [ -z "$URL" ] && [ "$INTERACTIVE" -eq 1 ]; then ask "Web address of the hub to show (e.g. https://your-hub.up.railway.app)" ""; URL=$REPLY; fi
+  if [ -z "$URL" ] && [ "$INTERACTIVE" -eq 1 ]; then
+    if [ -n "$BUNDLE_DEFAULT_URL" ]; then ask "Web address of the hub to show" "$BUNDLE_DEFAULT_URL"
+    else ask "Web address of the hub to show (e.g. https://your-hub.up.railway.app)" ""; fi
+    URL=$REPLY
+  fi
+  URL=${URL:-$BUNDLE_DEFAULT_URL}
   [ -n "$URL" ] || die "--mode screen needs --url with the hub's web address."
   case "$URL" in http://*|https://*) ;; *) URL="https://$URL" ;; esac
   case "$URL" in *[\"\$\`\\\ ]*) die "That web address has characters that don't belong in one (quotes, spaces, \$ or \\)." ;; esac
@@ -213,6 +228,10 @@ pkg_install() { # best effort; returns non-zero when nothing could be installed
 node_major_of() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
 
 NODE_BIN=""
+# Run from a ready-made installer file, the files are unpacked to a temporary folder that is gone afterwards,
+# so there is no folder to update from later: "employee-hub update" then says to run a newer installer file.
+KEPT_SOURCE_DIR=$SRC_DIR
+[ -n "${EMPLOYEE_HUB_BUNDLE_FILE:-}" ] && KEPT_SOURCE_DIR=""
 install_node() {
   local sys major arch base sums ext file version tmp want
   if [ "$USE_SYSTEM_NODE" -eq 1 ]; then
@@ -231,8 +250,9 @@ install_node() {
     aarch64|arm64) arch=arm64 ;;
     *) die "No ready-made Node.js for this kind of processor ($(uname -m)). Install Node.js $MIN_NODE_MAJOR or newer yourself, then run again with --use-system-node." ;;
   esac
-  have curl || have wget || pkg_install curl || die "Need \"curl\" to download Node.js. Install it (e.g. sudo apt install curl) and run again."
   have tar || die "Need \"tar\"."
+  if [ -z "$NODE_VERSION" ] && install_bundled_node "$arch"; then return; fi
+  have curl || have wget || pkg_install curl || die "Need \"curl\" to download Node.js. Install it (e.g. sudo apt install curl) and run again."
 
   want=${NODE_VERSION:-$NODE_MAJOR}
   case "$want" in
@@ -265,20 +285,50 @@ install_node() {
   if have sha256sum; then
     (cd "$tmp" && printf '%s\n' "$sums" | grep " $file\$" | sha256sum -c - >/dev/null 2>&1) || { rm -rf "$tmp"; die "The Node.js download was damaged (checksum mismatch). Run the installer again."; }
   fi
+  unpack_node "$tmp/$file" "$version" || { rm -rf "$tmp"; die "The downloaded Node.js doesn't run here (very old Linux?). Install Node.js $MIN_NODE_MAJOR or newer yourself and use --use-system-node."; }
+  rm -rf "$tmp"
+}
+
+# Put a Node.js archive in place as the hub's own runtime. Fails, leaving things as they were, if it doesn't run here.
+unpack_node() { # archive version
   rm -rf "$HUB_RUNTIME_DIR.new"
   mkdir -p "$HUB_RUNTIME_DIR.new"
-  tar -xf "$tmp/$file" -C "$HUB_RUNTIME_DIR.new" --strip-components=1 --no-same-owner
-  rm -rf "$tmp"
-  "$HUB_RUNTIME_DIR.new/bin/node" -e 'process.exit(0)' 2>/dev/null || {
+  if ! tar -xf "$1" -C "$HUB_RUNTIME_DIR.new" --strip-components=1 --no-same-owner 2>/dev/null \
+    || ! "$HUB_RUNTIME_DIR.new/bin/node" -e 'process.exit(0)' 2>/dev/null; then
     rm -rf "$HUB_RUNTIME_DIR.new"
-    die "The downloaded Node.js doesn't run here (very old Linux?). Install Node.js $MIN_NODE_MAJOR or newer yourself and use --use-system-node."
-  }
+    return 1
+  fi
   rm -rf "$HUB_RUNTIME_DIR.old"
   [ -d "$HUB_RUNTIME_DIR" ] && mv "$HUB_RUNTIME_DIR" "$HUB_RUNTIME_DIR.old"
   mv "$HUB_RUNTIME_DIR.new" "$HUB_RUNTIME_DIR"
   rm -rf "$HUB_RUNTIME_DIR.old"
   NODE_BIN=$HUB_RUNTIME_DIR/bin/node
-  ok "Node.js $version installed in $HUB_RUNTIME_DIR"
+  ok "Node.js $2 installed in $HUB_RUNTIME_DIR"
+}
+
+# The Node.js carried inside a ready-made installer file. Returns non-zero when there is none for this
+# computer (or it can't be used), and the caller downloads one instead.
+install_bundled_node() { # arch
+  local file name version
+  file=$(find "$VENDOR_DIR" -maxdepth 1 -name "node-v*-linux-$1.tar.*" 2>/dev/null | sort | tail -n1)
+  [ -n "$file" ] || return 1
+  name=$(basename "$file")
+  version=${name#node-}; version=${version%%-linux-*}
+  case "$name" in *.tar.xz) have xz || { warn "The Node.js inside this installer needs the \"xz\" tool, which is missing; downloading Node.js instead."; return 1; } ;; esac
+  if [ -x "$HUB_RUNTIME_DIR/bin/node" ] && [ "$("$HUB_RUNTIME_DIR/bin/node" -v 2>/dev/null)" = "$version" ]; then
+    NODE_BIN=$HUB_RUNTIME_DIR/bin/node
+    ok "Node.js $version is already here"
+    return 0
+  fi
+  step "Installing Node.js $version (the engine the hub runs on) from this installer"
+  if have sha256sum && [ -r "$VENDOR_DIR/SHASUMS256.txt" ]; then
+    (cd "$VENDOR_DIR" && grep " $name\$" SHASUMS256.txt | sha256sum -c - >/dev/null 2>&1) \
+      || die "The Node.js inside this installer is damaged. Copy the installer file again (the copy may have been cut short) and run it again."
+  fi
+  if ! unpack_node "$file" "$version"; then
+    warn "The Node.js inside this installer doesn't run on this computer; downloading one instead."
+    return 1
+  fi
 }
 
 install_app() {
@@ -290,9 +340,15 @@ install_app() {
   step "Installing the hub into $HUB_APP_DIR"
   rm -rf "$HUB_PREFIX/app.new"
   mkdir -p "$HUB_PREFIX/app.new"
-  (cd "$SRC_DIR" && tar -cf - --exclude=./node_modules --exclude=./storage --exclude=./.git --exclude=./.github --exclude=./.env --exclude=./test .) \
+  # A ready-made installer brings the hub's components (node_modules) with it; a plain copy of the
+  # source folder downloads them.
+  local bundled=0
+  if [ -n "$BUNDLE_VERSION" ] && [ -d "$SRC_DIR/node_modules/express" ]; then bundled=1; fi
+  (cd "$SRC_DIR" && tar -cf - --exclude=./node_modules --exclude=./storage --exclude=./.git --exclude=./.github --exclude=./.env --exclude=./test --exclude=./linux/vendor --exclude=./dist .) \
     | tar -xf - -C "$HUB_PREFIX/app.new" --no-same-owner
-  if ! (cd "$HUB_PREFIX/app.new" && PATH="$node_dir:$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund >"$HUB_PREFIX/npm-install.log" 2>&1); then
+  if [ "$bundled" -eq 1 ]; then
+    (cd "$SRC_DIR" && tar -cf - ./node_modules) | tar -xf - -C "$HUB_PREFIX/app.new" --no-same-owner
+  elif ! (cd "$HUB_PREFIX/app.new" && PATH="$node_dir:$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund >"$HUB_PREFIX/npm-install.log" 2>&1); then
     tail -n 15 "$HUB_PREFIX/npm-install.log" >&2 || true
     rm -rf "$HUB_PREFIX/app.new"
     die "Couldn't download the hub's components (see above). Check the internet connection and run the installer again. The version already installed, if any, is untouched."
@@ -506,7 +562,7 @@ if [ "$WANT_SERVER" -eq 1 ]; then
     warn "The hub didn't answer on port $PORT. The last lines of its log:"
     journalctl -u "$HUB_SERVICE" -n 20 --no-pager 2>/dev/null >&2 || true
     # record what was set up so far, so "employee-hub logs" and "status" work while this is sorted out
-    HUB_MODE=${PREV_MODE:-server}; HUB_PORT=$PORT; HUB_SOURCE_DIR=$SRC_DIR; HUB_NODE_BIN=$NODE_BIN; HUB_FIREWALL=$FIREWALL
+    HUB_MODE=${PREV_MODE:-server}; HUB_PORT=$PORT; HUB_SOURCE_DIR=$KEPT_SOURCE_DIR; HUB_NODE_BIN=$NODE_BIN; HUB_FIREWALL=$FIREWALL
     save_install_conf
     die "Fix the problem above (is another program using port $PORT? try --port 3001) and run the installer again."
   fi
@@ -525,7 +581,7 @@ elif [ -n "$HUB_KIOSK_USER" ]; then
   rm -f "$HUB_APPS_DIR/employee-hub-kiosk.desktop"
 fi
 
-HUB_MODE=$MODE; HUB_PORT=$PORT; HUB_KIOSK_USER=$KIOSK_USER; HUB_KIOSK_URL=${URL:-}; HUB_SOURCE_DIR=$SRC_DIR
+HUB_MODE=$MODE; HUB_PORT=$PORT; HUB_KIOSK_USER=$KIOSK_USER; HUB_KIOSK_URL=${URL:-}; HUB_SOURCE_DIR=$KEPT_SOURCE_DIR
 HUB_AUTOLOGIN=$AUTOLOGIN; HUB_NODE_BIN=$NODE_BIN; HUB_FIREWALL=$FIREWALL
 save_install_conf
 

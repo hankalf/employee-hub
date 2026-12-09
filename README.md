@@ -54,7 +54,25 @@ The hub can live on a desktop computer instead of Railway, for example an Acer r
 
 **What you need:** a Linux desktop that uses systemd (Ubuntu, Linux Mint, Debian, Fedora, Zorin, Pop!_OS and most others), an account that can use `sudo`, and an internet connection. The forms are still monday.com pages, so the kiosk needs the internet to open them.
 
+### From a USB stick
+
+The simplest way: one file that carries the hub, its components and Node.js, so the computer downloads nothing during the install.
+
+1. Download **employee-hub-installer.sh** from this repository's [USB installer release](../../releases/tag/usb-installer) and copy it to a USB stick. Eject the stick properly before unplugging it.
+2. Plug the stick into the Linux computer and open it in the file manager. Right-click an empty part of the window and choose *Open in Terminal*.
+3. Type this, press Enter, and answer the questions (they are described under *Install* below):
+
+   ```bash
+   sudo bash employee-hub-installer.sh
+   ```
+
+The file checks itself first and says so if the copy was cut short. To update later, download the newest file and run it the same way; tiles, settings and the password are kept. GitHub rebuilds the file whenever the hub changes, and installs it on a test machine before publishing it.
+
+To build the file yourself: `bash linux/build-usb.sh` writes `dist/employee-hub-installer.sh`. Add `--default-url https://your-hub…` and the installer offers that address for the kiosk-screen-only set-up.
+
 ### Install
+
+If you'd rather install from the source folder:
 
 1. Get the files onto the computer. Either download the repository as a ZIP from GitHub (*Code → Download ZIP*) and unpack it, or:
 
@@ -326,6 +344,7 @@ views/                    Admin sign-in and admin pages
 seed/content.json         Starter tiles, copied in on the very first start
 install.sh                Linux desktop installer (runs linux/install.sh)
 linux/                    The installer, the systemd service, the employee-hub command and the kiosk screen launcher
+linux/build-usb.sh        Builds the one-file installer for a USB stick
 test/                     Automated tests (node --test)
 ```
 
